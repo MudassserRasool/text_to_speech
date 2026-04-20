@@ -26,10 +26,8 @@ RUN pip install --no-cache-dir torch==2.2.2 --index-url https://download.pytorch
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Preload Kokoro + Hugging Face weights (and spaCy assets pulled by misaki) at build time
-# so the service does not depend on a successful first-request download.
-# If Render build times out or OOMs, remove this RUN and rely on runtime download instead.
-RUN python -c "from kokoro import KPipeline; KPipeline(lang_code='a')"
+# Kokoro + HF weights load at runtime on first English /tts request (smaller build; faster deploy).
+# Ensure the container has network on first use if models are not on a mounted volume.
 
 COPY . .
 

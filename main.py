@@ -1,18 +1,11 @@
-from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from models.request import TTSRequest
-from services.tts import generate_speech, get_pipeline
+from services.tts import generate_speech
 
-# Warm up model on startup — not on first request
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    print("Warming up Kokoro model...")
-    get_pipeline()  # loads model into memory now
-    print("Ready.")
-    yield
+# Kokoro loads lazily on first English /tts request (see get_pipeline in services/tts.py).
 
-app = FastAPI(title="TTS Microservice", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="TTS Microservice", version="1.0.0")
 
 @app.get("/health")
 async def health():
