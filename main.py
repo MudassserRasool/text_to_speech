@@ -2,6 +2,7 @@ import os
 import secrets
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from models.request import TTSRequest
 from services.tts import generate_speech
@@ -9,6 +10,15 @@ from services.tts import generate_speech
 # Kokoro loads lazily on first English /tts request (see get_pipeline in services/tts.py).
 
 app = FastAPI(title="TTS Microservice", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Detected-Language", "Content-Length", "Content-Disposition"],
+)
 
 
 def verify_tts_api_key(
@@ -25,7 +35,7 @@ def verify_tts_api_key(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": "kokoro-82M"}
+    return {"status": "ok", "model": "kokoro-82M - two"}
 
 @app.post("/tts", dependencies=[Depends(verify_tts_api_key)])
 async def text_to_speech(body: TTSRequest):
