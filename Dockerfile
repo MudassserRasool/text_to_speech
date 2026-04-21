@@ -11,6 +11,8 @@ ENV PYTHONUNBUFFERED=1 \
     # HF_HOME=/data/hf
     PYTHONDONTWRITEBYTECODE=1
 
+# If TTS_API_KEY is set in the runtime environment, POST /tts requires the x-api-key header.
+
 # ffmpeg: pydub decodes gTTS MP3 (Urdu path)
 # libsndfile1: soundfile (Kokoro WAV)
 # espeak-ng: Kokoro / phonemizer English fallback (recommended upstream)

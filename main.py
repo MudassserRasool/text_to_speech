@@ -1,4 +1,7 @@
-from fastapi import FastAPI, HTTPException
+import os
+import secrets
+
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import Response
 from models.request import TTSRequest
 from services.tts import generate_speech
@@ -7,11 +10,24 @@ from services.tts import generate_speech
 
 app = FastAPI(title="TTS Microservice", version="1.0.0")
 
+
+def verify_tts_api_key(
+    x_api_key: str | None = Header(default=None, alias="x-api-key"),
+) -> None:
+    expected = os.environ.get("TTS_API_KEY", "").strip()
+    if not expected:
+        return
+    if x_api_key is None:
+        raise HTTPException(status_code=401, detail="Missing x-api-key header")
+    if not secrets.compare_digest(x_api_key, expected):
+        raise HTTPException(status_code=401, detail="Invalid x-api-key")
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "model": "kokoro-82M"}
 
-@app.post("/tts")
+@app.post("/tts", dependencies=[Depends(verify_tts_api_key)])
 async def text_to_speech(body: TTSRequest):
     try:
         audio_bytes, detected_lang = generate_speech(
