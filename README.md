@@ -1,88 +1,195 @@
 # TTS Microservice
 
-A small [FastAPI](https://fastapi.tiangolo.com/) HTTP service that converts text to speech. English uses the local **Kokoro** model (~82M); Urdu uses **Google Text-to-Speech (gTTS)** with MP3 decoded and normalized to WAV.
+HTTP API for **text-to-speech** synthesis with **English** (local [Kokoro](https://github.com/hexgrad/kokoro), ~82M parameters) and **Urdu** ([Google Text-to-Speech](https://github.com/pndurette/gTTS) over the network, decoded and normalized to WAV). Built with [FastAPI](https://fastapi.tiangolo.com/) and intended for **CPU-only** hosts (for example [Render](https://render.com/), VPS, or containers without a GPU).
 
-Designed for CPU-only deployment (for example [Render](https://render.com/) or any host without a GPU).
+---
+
+## Table of contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [API reference](#api-reference)
+- [Deployment](#deployment)
+- [Operations](#operations)
+- [Troubleshooting](#troubleshooting)
+- [Repository layout](#repository-layout)
+- [License and upstream](#license-and-upstream)
+
+---
+
+## Overview
+
+This service exposes a small REST surface: a health check and a single synthesis endpoint that returns **mono WAV audio at 24 kHz**. Language handling supports explicit selection or heuristic detection so mixed deployments can serve Latin-script English and Arabic-script Urdu without separate upstream services.
+
+**Design goals:**
+
+- Predictable first-request latency by **warming the Kokoro pipeline at startup** (model load is not deferred to the first `/tts` call).
+- **Single-process inference** for English (one Uvicorn worker) so memory is not multiplied by worker count.
+- **Minimal moving parts** for operators: one container, environment-driven port, optional Hugging Face cache path for persistent disks.
+
+**Out of scope for this repository:** streaming TTS, SSML, voice cloning, GPU acceleration, or authentication (add at the edge or via a reverse proxy if required).
+
+---
+
+## Architecture
+
+At runtime, JSON requests are validated, routed by `language`, and synthesized on one of two backends. Urdu requests depend on **ffmpeg** (via **pydub**) to decode gTTS MP3; English requests run entirely offline after weights are available.
+
+```mermaid
+flowchart LR
+  Client["Client"]
+  API["FastAPI /tts"]
+  Det{"language"}
+  GTTS["gTTS → MP3 → pydub → WAV"]
+  Koko["Kokoro KPipeline → WAV"]
+
+  Client --> API --> Det
+  Det -->|"ur or auto→ur"| GTTS
+  Det -->|"en or auto→en"| Koko
+```
+
+**Automatic language selection (`language: auto`):** the service counts characters in Urdu script ranges relative to non-space characters. If the ratio exceeds **15%**, the text is treated as Urdu; otherwise English. Forcing `language` to `ur` or `en` skips this heuristic.
+
+---
 
 ## Features
 
-- **English** — [Kokoro](https://github.com/hexgrad/kokoro) (`kokoro` on PyPI), voices such as `af_heart` (default).
-- **Urdu** — gTTS (`lang='ur'`), audio converted to mono WAV at 24 kHz via **pydub** (requires **ffmpeg**).
-- **Language handling** — `language` can be `auto` (detect Urdu script vs Latin), `ur`, or `en`.
-- **Warm start** — the Kokoro pipeline loads at startup so the first client request is not stuck on model initialization.
+| Area | Behavior |
+|------|----------|
+| **English** | [Kokoro](https://github.com/hexgrad/kokoro) `KPipeline` with configurable **voice** and **speed** (see request schema). |
+| **Urdu** | gTTS with `lang='ur'`; output normalized to **mono, 24 kHz WAV** after MP3 decode. |
+| **Language** | `auto` (script-based detection), or explicit `ur` / `en`. |
+| **Warm start** | Kokoro is loaded during application lifespan startup via `get_pipeline()`. |
+| **Response contract** | Successful synthesis returns `audio/wav` with `X-Detected-Language` set to `ur` or `en`. |
+
+---
 
 ## Requirements
 
-- **Python** 3.11+ recommended (matches the Docker image).
-- **System packages** (local install):
-  - **ffmpeg** — decode gTTS MP3 for Urdu.
-  - **libsndfile** — WAV I/O via `soundfile`.
-  - **espeak-ng** — recommended for Kokoro / phonemizer English fallback (same as Dockerfile).
+### Runtime
 
-On Debian/Ubuntu-style systems:
+- **Python** 3.11+ (aligned with the production Docker image).
+- **PyTorch (CPU)** — install a CPU wheel appropriate for your platform before or with application dependencies; see [PyTorch install guide](https://pytorch.org/get-started/locally/).
+
+### System packages
+
+| Package | Purpose |
+|---------|---------|
+| **ffmpeg** | Decode gTTS MP3 for the Urdu path (**pydub**). |
+| **libsndfile** | WAV I/O through **soundfile** (`libsndfile1` on Debian/Ubuntu). |
+| **espeak-ng** | Recommended for Kokoro / phonemizer-related English processing (matches Dockerfile). |
+
+**Debian / Ubuntu example:**
 
 ```bash
 sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1 espeak-ng
 ```
 
-### PyTorch
+### Python dependencies
 
-- **Docker / Linux:** The Dockerfile installs CPU-only `torch==2.2.2` before other dependencies to avoid pulling multi‑GB CUDA wheels.
-- **Local:** Install a CPU build appropriate for your OS, then install `requirements.txt`. See [PyTorch install guide](https://pytorch.org/get-started/locally/).
+Pinned versions live in [`requirements.txt`](requirements.txt). Notable pins include **FastAPI**, **uvicorn**, **kokoro**, **transformers** (compatible with Kokoro), **gTTS**, **pydub**, and **soundfile**.
 
-## Quick start (local)
+**Docker / Linux note:** the [`Dockerfile`](Dockerfile) installs **CPU-only** `torch==2.2.2` before other dependencies so `pip` does not pull multi-gigabyte CUDA wheels that are unused on CPU hosts.
+
+---
+
+## Installation
+
+### Local development
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # adjust if needed
+
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # adjust for your platform
 pip install -r requirements.txt
+
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-The first startup may download Hugging Face weights and related assets used by Kokoro.
+The first startup may download Hugging Face weights and related assets used by Kokoro (unless weights were already cached or baked into an image).
 
-## API
+### Docker
 
-Base URL: `http://localhost:8000` when running locally.
+```bash
+docker build -t tts-microservice .
+docker run --rm -p 8000:8000 -e PORT=8000 tts-microservice
+```
+
+The image runs **one** Uvicorn worker (`--workers 1`). Additional workers would each load the full Kokoro model into RAM; scale horizontally with multiple containers if needed, not multiple workers per process.
+
+---
+
+## Configuration
+
+### Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `PORT` | HTTP listen port inside the container. Defaults to **8000** when unset (`${PORT:-8000}` in the image `CMD`). |
+| `HF_HOME` | Optional Hugging Face cache directory. Set this when attaching a persistent volume so model downloads survive restarts (see comments in the Dockerfile). |
+
+### Docker build: preloading weights
+
+The Dockerfile includes a build step that imports `KPipeline` so weights can be **baked into the image**, reducing reliance on a successful first-request download in production. If builds **time out** or **OOM**, remove that `RUN` line and allow download on first runtime startup instead.
+
+---
+
+## API reference
+
+Base URL when running locally: `http://localhost:8000`.
 
 ### `GET /health`
 
-Liveness check.
+**Purpose:** Liveness probe for orchestrators and load balancers.
 
-**Response** (`200`)
+**Response** `200` — `application/json`
 
 ```json
 { "status": "ok", "model": "kokoro-82M" }
 ```
 
+---
+
 ### `POST /tts`
 
-Synthesize speech from JSON body.
+**Purpose:** Synthesize speech and return a WAV payload.
 
-**Request body** (`application/json`)
+**Headers**
 
-| Field | Type | Default | Description |
-|--------|------|---------|-------------|
-| `text` | string | — | Required. Text to speak. Length 1–5000 characters. |
-| `voice` | string | `af_heart` | Kokoro voice id (used for English only). |
-| `speed` | number | `1.0` | Speech speed; range `0.5`–`2.0`. |
-| `language` | string | `auto` | One of `auto`, `ur`, `en`. `auto` picks Urdu if enough Urdu script is present in `text`. |
+- `Content-Type: application/json`
 
-**Response** (`200`)
+**Request body**
+
+| Field | Type | Constraints | Default | Notes |
+|-------|------|-------------|---------|-------|
+| `text` | string | Required. Length **1–5000** characters. | — | Empty or over-long input fails validation. |
+| `voice` | string | — | `af_heart` | Kokoro voice identifier; **English path only** (ignored for Urdu). |
+| `speed` | number | **0.5**–**2.0** | `1.0` | Speech rate; **English path only**. |
+| `language` | string | One of `auto`, `ur`, `en` | `auto` | `auto` applies script-based detection; `ur` / `en` force the backend. |
+
+**Success** `200`
 
 - **Body:** Raw WAV (`audio/wav`).
 - **Headers:**
   - `Content-Disposition: inline; filename=speech.wav`
   - `Content-Length`
-  - `X-Detected-Language`: `ur` or `en` (reflects the branch used after detection or forcing).
+  - `X-Detected-Language`: `ur` or `en` (branch used after detection or explicit choice).
 
 **Errors**
 
-- **422** — Validation error (e.g. empty `text`, invalid `language`).
-- **500** — Synthesis or internal error; detail in JSON body.
+| Status | Meaning |
+|--------|---------|
+| **422** | Request validation failed (for example empty `text`, invalid `language`, or speed out of range). |
+| **500** | Synthesis or internal failure; JSON `detail` carries the error message from the server. |
 
-### Example: English
+**Examples**
+
+English:
 
 ```bash
 curl -sS -X POST http://localhost:8000/tts \
@@ -91,7 +198,7 @@ curl -sS -X POST http://localhost:8000/tts \
   --output speech.wav
 ```
 
-### Example: force Urdu
+Urdu (forced):
 
 ```bash
 curl -sS -X POST http://localhost:8000/tts \
@@ -107,37 +214,57 @@ aplay speech.wav    # Linux (ALSA)
 afplay speech.wav   # macOS
 ```
 
-## Docker
+---
 
-Build and run:
+## Deployment
 
-```bash
-docker build -t tts-microservice .
-docker run --rm -p 8000:8000 -e PORT=8000 tts-microservice
-```
+**Suggested checks before production:**
 
-The image runs a **single** Uvicorn worker (`--workers 1`) because each worker would load the full Kokoro model into RAM.
+1. **Health checks** — point your orchestrator at `GET /health`.
+2. **Resources** — budget RAM for a loaded Kokoro pipeline; monitor RSS after deploy.
+3. **Urdu availability** — gTTS requires outbound HTTPS to Google’s service; verify network policy and rate limits.
+4. **Single worker** — keep `--workers 1` unless you refactor model loading to a shared process (not provided here).
 
-### Environment variables
+**Horizontal scaling:** prefer multiple container instances behind a load balancer over raising Uvicorn workers on one host.
 
-| Variable | Description |
-|----------|-------------|
-| `PORT` | HTTP port inside the container (default `8000`). |
-| `HF_HOME` | Optional. Hugging Face cache directory (see Dockerfile comment for persistent disks). |
+---
 
-The Dockerfile includes a build step that imports Kokoro (`KPipeline`) so weights can be baked into the image; if builds time out or run out of memory, remove that `RUN` line and allow download on first runtime request instead.
+## Operations
 
-## Project layout
+| Topic | Guidance |
+|-------|----------|
+| **Startup time** | First boot may download models; use `HF_HOME` on persistent storage to amortize across restarts. |
+| **Urdu path** | Depends on **ffmpeg** and external gTTS; failures often surface as 500s with pydub or network detail. |
+| **English path** | Offline after weights are present; CPU-bound latency scales with text length and hardware. |
+| **Security** | No authentication is implemented; terminate TLS and enforce auth at the gateway if exposed publicly. |
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to check |
+|---------|----------------|---------------|
+| Urdu requests fail with decode or ffmpeg errors | **ffmpeg** missing or not on `PATH` | Install ffmpeg; rebuild the image if containerized. |
+| `soundfile` / WAV errors on English | **libsndfile** missing | Install `libsndfile1` (Debian) or equivalent. |
+| Very slow or hung first English request | Model download or cold pipeline | Ensure disk space and network; consider baking weights in the image or warming with `HF_HOME` on fast storage. |
+| Docker build fails at Kokoro import | Build timeout or OOM during weight fetch | Remove the Dockerfile `RUN` that pre-imports `KPipeline`; allow runtime download. |
+| Urdu fails with network errors | gTTS blocked or unreachable | Firewall, DNS, proxy settings; outbound HTTPS to Google. |
+
+---
+
+## Repository layout
 
 ```
 ├── main.py              # FastAPI app, routes, lifespan warmup
-├── models/request.py    # Pydantic `TTSRequest`
-├── services/tts.py    # Language detection, gTTS+Urdu, Kokoro+English
+├── models/request.py    # Pydantic TTSRequest schema
+├── services/tts.py      # Language detection, Urdu (gTTS), English (Kokoro)
 ├── requirements.txt
 ├── Dockerfile
 └── README.md
 ```
 
-## License / upstream
+---
 
-Runtime behavior depends on **Kokoro**, **transformers**, **gTTS**, and other packages listed in `requirements.txt`. Check each upstream license for redistribution and usage terms.
+## License and upstream
+
+Runtime behavior depends on **Kokoro**, **transformers**, **gTTS**, **pydub**, **soundfile**, and other packages declared in `requirements.txt`. Review each upstream license for redistribution, attribution, and usage terms before shipping derivative works or commercial deployments.
