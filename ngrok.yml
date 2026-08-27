@@ -1,16 +1,13 @@
 # Ngrok agent config v3 — https://ngrok.com/docs/agent/config/v3/
 #
-# Your authtoken lives in the default ngrok config (see `ngrok config add-authtoken`).
-# Passing only `--config ngrok.yml` does not load that file, so start with BOTH merged:
+# Your authtoken lives in the default ngrok config (`ngrok config add-authtoken`).
+# Any `--config` flag replaces the default path, so merge BOTH files in one line:
 #
-#   ngrok start tts \
-#     --config "$HOME/Library/Application Support/ngrok/ngrok.yml" \
-#     --config ngrok.yml
+#   ngrok start tts --config "$HOME/Library/Application Support/ngrok/ngrok.yml" --config /absolute/path/to/text_to_speech/ngrok.yml
 #
-# (Linux default is usually ~/.config/ngrok/ngrok.yml.)
+# Or skip this file and use: ngrok http 8000
 #
-# Local app must be listening first, e.g.:
-#   uvicorn main:app --reload --host 127.0.0.1 --port 8000
+# Local app must be listening first (else ERR_NGROK_8012 / connection refused).
 
 version: 3
 
